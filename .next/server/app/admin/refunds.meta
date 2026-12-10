@@ -1,0 +1,38 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/admin/layout,_N_T_/admin/refunds/layout,_N_T_/admin/refunds/page,_N_T_/admin/refunds"
+  },
+  "segmentPaths": [
+    "/_tree",
+    "/admin/refunds/__PAGE__"
+  ],
+  "prefetchHints": {
+    "hints": 64,
+    "slots": {
+      "children": {
+        "hints": 96,
+        "slots": {
+          "children": {
+            "hints": 96,
+            "slots": {
+              "children": {
+                "hints": 160,
+                "slots": null
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/5f723fdd89f8c9abece199bdb9ab1d42f2f7d5ea81a6e1e76c3d35d9e81e60c5/$/admin/refunds",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/admin/refunds/page"
+    },
+    "isFallback": false
+  }
+}
