@@ -86,7 +86,7 @@ async function executeRefundPayment(refund) {
 }
 
 export async function PATCH(request, { params }) {
-  const { refundId } = params;
+  const { refundId } = await params;
 
   try {
     const adminSecret = request.headers.get("x-admin-secret");
