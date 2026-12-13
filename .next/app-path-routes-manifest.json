@@ -6,6 +6,7 @@
   "/orders/page": "/orders",
   "/product/[productId]/page": "/product/[productId]",
   "/store/page": "/store",
+  "/api/chat/route": "/api/chat",
   "/api/orders/route": "/api/orders",
   "/api/pi/approve-payment/route": "/api/pi/approve-payment",
   "/api/pi/complete-payment/route": "/api/pi/complete-payment",

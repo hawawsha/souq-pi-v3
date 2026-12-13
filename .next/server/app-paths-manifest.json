@@ -6,6 +6,7 @@
   "/orders/page": "app/orders/page.js",
   "/product/[productId]/page": "app/product/[productId]/page.js",
   "/store/page": "app/store/page.js",
+  "/api/chat/route": "app/api/chat/route.js",
   "/api/orders/route": "app/api/orders/route.js",
   "/api/pi/approve-payment/route": "app/api/pi/approve-payment/route.js",
   "/api/pi/complete-payment/route": "app/api/pi/complete-payment/route.js",
