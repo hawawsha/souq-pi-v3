@@ -1,3 +1,4 @@
+// app/api/pi/approve-payment/route.js
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
@@ -5,9 +6,15 @@ import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import piClient from "@/lib/pi/config";
 
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export async function POST(request) {
   try {
-    const { paymentId, orderId } = await request.json();
+    const body = await request.json();
+    const paymentId = isNonEmptyString(body?.paymentId) ? body.paymentId.trim() : "";
+    const orderId = isNonEmptyString(body?.orderId) ? body.orderId.trim() : "";
 
     if (!paymentId || !orderId) {
       console.log("HTTP Status: 400 - Missing paymentId or orderId");
@@ -29,11 +36,49 @@ export async function POST(request) {
       );
     }
 
+    if (order.status === "cancelled" || order.status === "refunded" || order.status === "refund_requested") {
+      console.log("HTTP Status: 400 - Order not eligible for payment approval:", orderId, order.status);
+      return NextResponse.json(
+        { success: false, message: "حالة الطلب لا تسمح بالموافقة على الدفع" },
+        { status: 400 }
+      );
+    }
+
+    if (order.payment?.status === "completed" || order.status === "completed") {
+      console.log("HTTP Status: 400 - Order already completed:", orderId);
+      return NextResponse.json(
+        { success: false, message: "تم إتمام الدفع لهذا الطلب مسبقاً" },
+        { status: 400 }
+      );
+    }
+
+    // إذا وُجدت دالة getPayment في piClient، نتحقق من تطابق المبلغ قبل الموافقة
+    if (typeof piClient.getPayment === "function") {
+      const paymentDetails = await piClient.getPayment(paymentId);
+      const expectedAmount = Number(order.payment?.amount ?? order.product?.price);
+      const remoteAmount = Number(paymentDetails?.amount);
+
+      if (
+        Number.isFinite(expectedAmount) &&
+        expectedAmount > 0 &&
+        Number.isFinite(remoteAmount) &&
+        Math.abs(remoteAmount - expectedAmount) > 1e-6
+      ) {
+        console.log("HTTP Status: 400 - Payment amount mismatch:", orderId, remoteAmount, expectedAmount);
+        return NextResponse.json(
+          { success: false, message: "قيمة الدفعة لا تتطابق مع مبلغ الطلب" },
+          { status: 400 }
+        );
+      }
+    }
+
     const approvedPayment = await piClient.approvePayment(paymentId);
 
     order.payment.paymentId = paymentId;
     order.payment.status = "approved";
-    order.status = "approved";
+    if (order.status === "pending") {
+      order.status = "approved";
+    }
 
     await order.save();
 
@@ -45,7 +90,7 @@ export async function POST(request) {
   } catch (error) {
     console.log("HTTP Status: 500 - Error approving payment:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء الموافقة على الدفع", error: error.message },
+      { success: false, message: "حدث خطأ أثناء الموافقة على الدفع" },
       { status: 500 }
     );
   }
