@@ -6,6 +6,29 @@ import dbConnect from "@/lib/dbConnect";
 import Product from "@/models/Product";
 import crypto from "crypto";
 
+function isValidAdminSecret(providedSecret, expectedSecret) {
+  if (typeof providedSecret !== "string" || typeof expectedSecret !== "string") {
+    return false;
+  }
+  if (!providedSecret || !expectedSecret) {
+    return false;
+  }
+  const a = Buffer.from(providedSecret, "utf8");
+  const b = Buffer.from(expectedSecret, "utf8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sanitizeImages(images) {
+  const list = Array.isArray(images) ? images : images ? [images] : [];
+  return list
+    .filter((item) => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((url) => url.startsWith("https://") || url.startsWith("/"));
+}
+
 export async function GET() {
   try {
     await dbConnect();
@@ -20,7 +43,7 @@ export async function GET() {
   } catch (error) {
     console.log("HTTP Status: 500 - Error fetching products:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء جلب المنتجات", error: error.message },
+      { success: false, message: "حدث خطأ أثناء جلب المنتجات" },
       { status: 500 }
     );
   }
@@ -28,9 +51,8 @@ export async function GET() {
 
 export async function POST(request) {
   try {
-    // حماية بسيطة: يجب إرسال كلمة السر الصحيحة بالـ header
     const adminSecret = request.headers.get("x-admin-secret");
-    if (!adminSecret || adminSecret !== process.env.ADMIN_SECRET) {
+    if (!isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET)) {
       console.log("HTTP Status: 401 - Invalid or missing admin secret");
       return NextResponse.json(
         { success: false, message: "غير مصرح لك بإضافة منتجات" },
@@ -50,31 +72,53 @@ export async function POST(request) {
       sellerUid,
       sellerUsername,
       sellerWallet,
-    } = body;
+    } = body || {};
 
-    if (!name || !price) {
-      console.log("HTTP Status: 400 - Missing name or price");
+    const cleanName = typeof name === "string" ? name.trim() : "";
+    const numericPrice = typeof price === "number" ? price : Number(price);
+
+    if (!cleanName || !Number.isFinite(numericPrice) || numericPrice <= 0) {
+      console.log("HTTP Status: 400 - Invalid name or price");
       return NextResponse.json(
-        { success: false, message: "name و price مطلوبان" },
+        { success: false, message: "name و price صالح أكبر من صفر مطلوبان" },
         { status: 400 }
       );
     }
+
+    const rawStock = stock === undefined || stock === null || stock === "" ? 0 : Number(stock);
+    if (!Number.isInteger(rawStock) || rawStock < 0) {
+      console.log("HTTP Status: 400 - Invalid stock value:", stock);
+      return NextResponse.json(
+        { success: false, message: "قيمة stock يجب أن تكون عدداً صحيحاً غير سالب" },
+        { status: 400 }
+      );
+    }
+
+    const normalizedCurrency =
+      typeof priceCurrency === "string" && priceCurrency.trim().toUpperCase() === "PI"
+        ? "PI"
+        : "PI";
+
+    const cleanImages = sanitizeImages(images);
 
     await dbConnect();
 
     const product = await Product.create({
       productId: crypto.randomUUID(),
-      name,
-      description: description || "",
-      price,
-      priceCurrency: priceCurrency || "PI",
-      category: category || "",
-      images: Array.isArray(images) ? images : images ? [images] : [],
-      stock: stock ?? 0,
+      name: cleanName,
+      description: typeof description === "string" ? description.trim() : "",
+      price: numericPrice,
+      priceCurrency: normalizedCurrency,
+      category: typeof category === "string" ? category.trim() : "",
+      images: cleanImages,
+      stock: rawStock,
       seller: {
-        uid: sellerUid || "hawawsheh-store",
-        username: sellerUsername || "Hawawsheh Store",
-        walletAddress: sellerWallet || "",
+        uid: typeof sellerUid === "string" && sellerUid.trim() ? sellerUid.trim() : "hawawsheh-store",
+        username:
+          typeof sellerUsername === "string" && sellerUsername.trim()
+            ? sellerUsername.trim()
+            : "Hawawsheh Store",
+        walletAddress: typeof sellerWallet === "string" ? sellerWallet.trim() : "",
       },
       status: "active",
     });
@@ -87,7 +131,7 @@ export async function POST(request) {
   } catch (error) {
     console.log("HTTP Status: 500 - Error creating product:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء إنشاء المنتج", error: error.message },
+      { success: false, message: "حدث خطأ أثناء إنشاء المنتج" },
       { status: 500 }
     );
   }
