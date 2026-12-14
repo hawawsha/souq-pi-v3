@@ -1,3 +1,4 @@
+// app/api/pi/complete-payment/route.js
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
@@ -5,9 +6,15 @@ import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import piClient from "@/lib/pi/config";
 
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export async function POST(request) {
   try {
-    const { paymentId, txid } = await request.json();
+    const body = await request.json();
+    const paymentId = isNonEmptyString(body?.paymentId) ? body.paymentId.trim() : "";
+    const txid = isNonEmptyString(body?.txid) ? body.txid.trim() : "";
 
     if (!paymentId || !txid) {
       console.log("HTTP Status: 400 - Missing paymentId or txid");
@@ -19,11 +26,24 @@ export async function POST(request) {
 
     await dbConnect();
 
-    // نكمل الدفع مع Pi Network أولاً بأي حال، حتى لو الطلب غير موجود محلياً
-    // (مهم لحل أي دفعات عالقة قديمة من قبل ربط قاعدة البيانات الصحيحة)
-    const completedPayment = await piClient.completePayment(paymentId, txid);
-
     const order = await Order.findOne({ "payment.paymentId": paymentId });
+
+    // التأكد من عدم استخدام نفس txid لطلب آخر مسجل
+    const duplicateTxOrder = await Order.findOne({
+      "payment.txid": txid,
+      ...(order ? { _id: { $ne: order._id } } : {}),
+    });
+
+    if (duplicateTxOrder) {
+      console.log("HTTP Status: 409 - Duplicate txid detected:", txid);
+      return NextResponse.json(
+        { success: false, message: "معرف المعاملة (txid) مستخدم مسبقاً" },
+        { status: 409 }
+      );
+    }
+
+    // نكمل الدفع مع Pi Network أولاً (مع الحفاظ على إمكانية تسوية الدفعات العالقة غير المرتبطة بطلب محلي)
+    const completedPayment = await piClient.completePayment(paymentId, txid);
 
     if (order) {
       order.payment.status = "completed";
@@ -42,7 +62,7 @@ export async function POST(request) {
   } catch (error) {
     console.log("HTTP Status: 500 - Error completing payment:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء إتمام الدفع", error: error.message },
+      { success: false, message: "حدث خطأ أثناء إتمام الدفع" },
       { status: 500 }
     );
   }
