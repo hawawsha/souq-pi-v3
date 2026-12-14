@@ -2,6 +2,7 @@
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import Refund from "@/models/Refund";
@@ -9,7 +10,23 @@ import Notification from "@/models/Notification";
 import Log from "@/models/Log";
 
 const REFUND_WINDOW_DAYS = 7;
-const ELIGIBLE_ORDER_STATUSES = ["completed"]; // نظامنا رقمي فوري، فلا يوجد "shipped/processing"
+const ELIGIBLE_ORDER_STATUSES = ["completed"];
+const MAX_REASON_LENGTH = 500;
+
+function isValidAdminSecret(providedSecret, expectedSecret) {
+  if (typeof providedSecret !== "string" || typeof expectedSecret !== "string") {
+    return false;
+  }
+  if (!providedSecret || !expectedSecret) {
+    return false;
+  }
+  const a = Buffer.from(providedSecret, "utf8");
+  const b = Buffer.from(expectedSecret, "utf8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
 
 async function writeLog(action, level, refundId, orderId, actorUid, details) {
   try {
@@ -21,7 +38,11 @@ async function writeLog(action, level, refundId, orderId, actorUid, details) {
 
 export async function POST(request) {
   try {
-    const { orderId, buyerUid, reason } = await request.json();
+    const body = await request.json();
+    const orderId = typeof body?.orderId === "string" ? body.orderId.trim() : "";
+    const buyerUid = typeof body?.buyerUid === "string" ? body.buyerUid.trim() : "";
+    const cleanReason =
+      typeof body?.reason === "string" ? body.reason.trim().slice(0, MAX_REASON_LENGTH) : "";
 
     if (!orderId || !buyerUid) {
       console.log("HTTP Status: 400 - Missing orderId or buyerUid");
@@ -35,7 +56,6 @@ export async function POST(request) {
 
     const order = await Order.findOne({ orderId });
 
-    // 1) الطلب موجود
     if (!order) {
       console.log("HTTP Status: 404 - Order not found:", orderId);
       return NextResponse.json(
@@ -44,7 +64,6 @@ export async function POST(request) {
       );
     }
 
-    // أمان: المشتري يقدر يطلب استرجاع لطلبه هو فقط
     if (order.buyer.uid !== buyerUid) {
       console.log("HTTP Status: 403 - Buyer mismatch for order:", orderId);
       await writeLog("Refund Request Denied - Ownership Mismatch", "warning", null, orderId, buyerUid, {});
@@ -54,8 +73,7 @@ export async function POST(request) {
       );
     }
 
-    // 2) الدفع تم بنجاح + 6) حالة الطلب تسمح بالاسترجاع
-    if (!ELIGIBLE_ORDER_STATUSES.includes(order.status) || order.payment.status !== "completed") {
+    if (!ELIGIBLE_ORDER_STATUSES.includes(order.status) || order.payment?.status !== "completed") {
       console.log("HTTP Status: 400 - Order not eligible for refund:", orderId, order.status);
       return NextResponse.json(
         { success: false, message: "لا يمكن طلب استرجاع لهذا الطلب في حالته الحالية" },
@@ -63,7 +81,6 @@ export async function POST(request) {
       );
     }
 
-    // 5) لم تنتهِ مهلة الاسترجاع
     const orderAgeDays = (Date.now() - new Date(order.createdAt).getTime()) / (1000 * 60 * 60 * 24);
     if (orderAgeDays > REFUND_WINDOW_DAYS) {
       console.log("HTTP Status: 400 - Refund window expired for order:", orderId);
@@ -73,7 +90,6 @@ export async function POST(request) {
       );
     }
 
-    // 3+4) لم يُسترجع من قبل ولا يوجد طلب استرجاع آخر نشط لنفس الطلب
     const existing = await Refund.findOne({
       orderId,
       status: { $in: ["pending", "approved", "processing", "completed"] },
@@ -86,37 +102,69 @@ export async function POST(request) {
       );
     }
 
-    const refund = await Refund.create({
-      orderId: order.orderId,
-      paymentId: order.payment.paymentId,
-      buyerUid: order.buyer.uid,
-      buyerUsername: order.buyer.username,
-      sellerUid: order.seller.uid,
-      sellerUsername: order.seller.username,
-      productName: order.product.name,
-      amount: order.payment.amount,
-      reason: reason || "",
-      status: "pending",
-    });
+    const cutoffDate = new Date(Date.now() - REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    const lockedOrder = await Order.findOneAndUpdate(
+      {
+        orderId,
+        "buyer.uid": buyerUid,
+        status: { $in: ELIGIBLE_ORDER_STATUSES },
+        "payment.status": "completed",
+        createdAt: { $gte: cutoffDate },
+      },
+      {
+        $set: { status: "refund_requested" },
+      },
+      { new: true }
+    );
 
-    order.status = "refund_requested";
-    await order.save();
+    if (!lockedOrder) {
+      console.log("HTTP Status: 409 - Order state changed or not eligible during lock:", orderId);
+      return NextResponse.json(
+        { success: false, message: "لا يمكن إرسال طلب الاسترجاع لحالة الطلب الحالية" },
+        { status: 409 }
+      );
+    }
 
-    // إشعارات: تأكيد للمشتري + تنبيه للبائع
+    let refund;
+    try {
+      refund = await Refund.create({
+        orderId: lockedOrder.orderId,
+        paymentId: lockedOrder.payment?.paymentId || null,
+        buyerUid: lockedOrder.buyer.uid,
+        buyerUsername: lockedOrder.buyer.username,
+        sellerUid: lockedOrder.seller.uid,
+        sellerUsername: lockedOrder.seller.username,
+        productName: lockedOrder.product.name,
+        amount: lockedOrder.payment.amount,
+        reason: cleanReason,
+        status: "pending",
+      });
+    } catch (createErr) {
+      try {
+        await Order.findOneAndUpdate(
+          { orderId, status: "refund_requested" },
+          { $set: { status: "completed" } }
+        );
+      } catch (revertErr) {
+        console.log("Warning: failed to revert order status after refund create error:", revertErr.message);
+      }
+      throw createErr;
+    }
+
     try {
       await Notification.create({
-        uid: order.buyer.uid,
+        uid: lockedOrder.buyer.uid,
         type: "refund",
         title: "Refund requested",
-        message: `تم إرسال طلب استرجاع لطلب ${order.product.name}`,
-        data: { orderId, amount: order.payment.amount, status: "pending" },
+        message: `تم إرسال طلب استرجاع لطلب ${lockedOrder.product.name}`,
+        data: { orderId, amount: lockedOrder.payment.amount, status: "pending" },
       });
       await Notification.create({
-        uid: order.seller.uid,
+        uid: lockedOrder.seller.uid,
         type: "refund",
         title: "New refund request",
-        message: `طلب استرجاع جديد لمنتج ${order.product.name}`,
-        data: { orderId, amount: order.payment.amount, status: "pending" },
+        message: `طلب استرجاع جديد لمنتج ${lockedOrder.product.name}`,
+        data: { orderId, amount: lockedOrder.payment.amount, status: "pending" },
       });
     } catch (notifError) {
       console.log("Warning: failed to create refund notifications:", notifError.message);
@@ -132,7 +180,7 @@ export async function POST(request) {
   } catch (error) {
     console.log("HTTP Status: 500 - Error creating refund:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء إرسال طلب الاسترجاع", error: error.message },
+      { success: false, message: "حدث خطأ أثناء إرسال طلب الاسترجاع" },
       { status: 500 }
     );
   }
@@ -141,19 +189,19 @@ export async function POST(request) {
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
-    const buyerUid = searchParams.get("buyerUid");
+    const buyerUid = typeof searchParams.get("buyerUid") === "string"
+      ? searchParams.get("buyerUid").trim()
+      : "";
     const adminSecret = request.headers.get("x-admin-secret");
 
     await dbConnect();
 
-    // طلب المشتري لطلباته الخاصة فقط - بدون كلمة سر
     if (buyerUid) {
       const refunds = await Refund.find({ buyerUid }).sort({ createdAt: -1 });
       return NextResponse.json({ success: true, data: refunds }, { status: 200 });
     }
 
-    // طلب إداري شامل - يتطلب كلمة سر (تُستخدم أيضاً كـ "Admin override" لصلاحيات البائع)
-    if (!adminSecret || adminSecret !== process.env.ADMIN_SECRET) {
+    if (!isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET)) {
       console.log("HTTP Status: 401 - Invalid or missing admin secret for refunds list");
       return NextResponse.json(
         { success: false, message: "غير مصرح لك" },
@@ -167,7 +215,7 @@ export async function GET(request) {
   } catch (error) {
     console.log("HTTP Status: 500 - Error fetching refunds:", error.message);
     return NextResponse.json(
-      { success: false, message: "حدث خطأ أثناء جلب طلبات الاسترجاع", error: error.message },
+      { success: false, message: "حدث خطأ أثناء جلب طلبات الاسترجاع" },
       { status: 500 }
     );
   }
