@@ -12,6 +12,7 @@ import Log from "@/models/Log";
 const REFUND_WINDOW_DAYS = 7;
 const ELIGIBLE_ORDER_STATUSES = ["completed"];
 const MAX_REASON_LENGTH = 500;
+const MAX_ID_LENGTH = 128;
 
 function isValidAdminSecret(providedSecret, expectedSecret) {
   if (typeof providedSecret !== "string" || typeof expectedSecret !== "string") {
@@ -28,6 +29,13 @@ function isValidAdminSecret(providedSecret, expectedSecret) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function cleanId(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_ID_LENGTH) return "";
+  return trimmed;
+}
+
 async function writeLog(action, level, refundId, orderId, actorUid, details) {
   try {
     await Log.create({ action, level, refundId, orderId, actorUid, details });
@@ -38,14 +46,14 @@ async function writeLog(action, level, refundId, orderId, actorUid, details) {
 
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const orderId = typeof body?.orderId === "string" ? body.orderId.trim() : "";
-    const buyerUid = typeof body?.buyerUid === "string" ? body.buyerUid.trim() : "";
+    const body = await request.json().catch(() => null);
+    const orderId = cleanId(body?.orderId);
+    const buyerUid = cleanId(body?.buyerUid);
     const cleanReason =
       typeof body?.reason === "string" ? body.reason.trim().slice(0, MAX_REASON_LENGTH) : "";
 
     if (!orderId || !buyerUid) {
-      console.log("HTTP Status: 400 - Missing orderId or buyerUid");
+      console.log("HTTP Status: 400 - Missing or invalid orderId or buyerUid");
       return NextResponse.json(
         { success: false, message: "orderId و buyerUid مطلوبان" },
         { status: 400 }
@@ -90,18 +98,6 @@ export async function POST(request) {
       );
     }
 
-    const existing = await Refund.findOne({
-      orderId,
-      status: { $in: ["pending", "approved", "processing", "completed"] },
-    });
-    if (existing) {
-      console.log("HTTP Status: 400 - Refund already requested for order:", orderId);
-      return NextResponse.json(
-        { success: false, message: "تم إرسال طلب استرجاع لهذا الطلب مسبقاً" },
-        { status: 400 }
-      );
-    }
-
     const cutoffDate = new Date(Date.now() - REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000);
     const lockedOrder = await Order.findOneAndUpdate(
       {
@@ -121,6 +117,22 @@ export async function POST(request) {
       console.log("HTTP Status: 409 - Order state changed or not eligible during lock:", orderId);
       return NextResponse.json(
         { success: false, message: "لا يمكن إرسال طلب الاسترجاع لحالة الطلب الحالية" },
+        { status: 409 }
+      );
+    }
+
+    const existing = await Refund.findOne({
+      orderId,
+      status: { $in: ["pending", "approved", "processing", "completed"] },
+    });
+    if (existing) {
+      await Order.findOneAndUpdate(
+        { orderId, status: "refund_requested" },
+        { $set: { status: "completed" } }
+      );
+      console.log("HTTP Status: 409 - Refund already requested for order:", orderId);
+      return NextResponse.json(
+        { success: false, message: "تم إرسال طلب استرجاع لهذا الطلب مسبقاً" },
         { status: 409 }
       );
     }
@@ -189,19 +201,25 @@ export async function POST(request) {
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
-    const buyerUid = typeof searchParams.get("buyerUid") === "string"
-      ? searchParams.get("buyerUid").trim()
-      : "";
+    const buyerUid = cleanId(searchParams.get("buyerUid"));
     const adminSecret = request.headers.get("x-admin-secret");
+    const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
     await dbConnect();
 
     if (buyerUid) {
+      const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+      if (requesterUid && requesterUid !== buyerUid && !isAdmin) {
+        return NextResponse.json(
+          { success: false, message: "غير مصرح لك بالاطلاع على طلبات الاسترجاع هذه" },
+          { status: 403 }
+        );
+      }
       const refunds = await Refund.find({ buyerUid }).sort({ createdAt: -1 });
       return NextResponse.json({ success: true, data: refunds }, { status: 200 });
     }
 
-    if (!isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET)) {
+    if (!isAdmin) {
       console.log("HTTP Status: 401 - Invalid or missing admin secret for refunds list");
       return NextResponse.json(
         { success: false, message: "غير مصرح لك" },
