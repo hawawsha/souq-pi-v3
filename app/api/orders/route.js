@@ -1,3 +1,4 @@
+cat << 'EOF' > app/api/orders/route.js
 // app/api/orders/route.js
 export const dynamic = "force-dynamic";
 
@@ -59,8 +60,8 @@ export async function GET(request) {
     const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
     const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
-    if (requesterUid && requesterUid !== buyerUid && !isAdmin) {
-      console.log("HTTP Status: 403 - Buyer UID mismatch on orders GET:", requesterUid, buyerUid);
+    if (!isAdmin && (!requesterUid || requesterUid !== buyerUid)) {
+      console.log("HTTP Status: 403 - Unauthorized orders GET:", requesterUid, buyerUid);
       return NextResponse.json(
         { success: false, message: "غير مصرح لك بالاطلاع على هذه الطلبات" },
         { status: 403 }
@@ -105,6 +106,10 @@ export async function PATCH(request) {
       );
     }
 
+    const adminSecret = request.headers.get("x-admin-secret");
+    const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+    const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
+
     await dbConnect();
 
     const order = await Order.findOne({ orderId });
@@ -114,6 +119,23 @@ export async function PATCH(request) {
       return NextResponse.json(
         { success: false, message: "لم يتم العثور على الطلب" },
         { status: 404 }
+      );
+    }
+
+    const isOwner = Boolean(requesterUid && order.buyer?.uid === requesterUid);
+    if (!isAdmin && !isOwner) {
+      console.log("HTTP Status: 403 - Unauthorized order PATCH:", requesterUid, orderId);
+      return NextResponse.json(
+        { success: false, message: "غير مصرح لك بتعديل هذا الطلب" },
+        { status: 403 }
+      );
+    }
+
+    if (!isAdmin && status !== "cancelled") {
+      console.log("HTTP Status: 403 - Non-admin attempted non-cancel status change:", status);
+      return NextResponse.json(
+        { success: false, message: "غير مصرح لك بتغيير حالة الطلب إلى هذه الحالة" },
+        { status: 403 }
       );
     }
 
@@ -180,19 +202,32 @@ export async function POST(request) {
   try {
     const body = await request.json().catch(() => null);
     const productId = cleanId(body?.productId);
-    const buyerUid = cleanId(body?.buyerUid);
-    const buyerUsername =
-      typeof body?.buyerUsername === "string" && body.buyerUsername.trim()
-        ? body.buyerUsername.trim().slice(0, MAX_USERNAME_LENGTH)
-        : buyerUid;
+    const bodyBuyerUid = cleanId(body?.buyerUid);
+    const headerBuyerUid = cleanId(request.headers.get("x-buyer-uid"));
+    const adminSecret = request.headers.get("x-admin-secret");
+    const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
-    if (!productId || !buyerUid) {
+    if (!productId || !bodyBuyerUid) {
       console.log("HTTP Status: 400 - Missing or invalid productId or buyerUid");
       return NextResponse.json(
         { success: false, message: "productId و buyerUid مطلوبان" },
         { status: 400 }
       );
     }
+
+    if (!isAdmin && (!headerBuyerUid || headerBuyerUid !== bodyBuyerUid)) {
+      console.log("HTTP Status: 403 - Buyer UID mismatch or missing header on order POST:", headerBuyerUid, bodyBuyerUid);
+      return NextResponse.json(
+        { success: false, message: "هوية المشتري غير متطابقة أو مفقودة" },
+        { status: 403 }
+      );
+    }
+
+    const buyerUid = headerBuyerUid || bodyBuyerUid;
+    const buyerUsername =
+      typeof body?.buyerUsername === "string" && body.buyerUsername.trim()
+        ? body.buyerUsername.trim().slice(0, MAX_USERNAME_LENGTH)
+        : buyerUid;
 
     await dbConnect();
 
@@ -307,3 +342,4 @@ export async function POST(request) {
     );
   }
 }
+EOF
