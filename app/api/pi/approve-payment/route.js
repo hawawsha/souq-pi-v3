@@ -6,18 +6,20 @@ import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import piClient from "@/lib/pi/config";
 
+const MAX_ID_LENGTH = 128;
+
 function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= MAX_ID_LENGTH;
 }
 
 export async function POST(request) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const paymentId = isNonEmptyString(body?.paymentId) ? body.paymentId.trim() : "";
     const orderId = isNonEmptyString(body?.orderId) ? body.orderId.trim() : "";
 
     if (!paymentId || !orderId) {
-      console.log("HTTP Status: 400 - Missing paymentId or orderId");
+      console.log("HTTP Status: 400 - Missing or invalid paymentId or orderId");
       return NextResponse.json(
         { success: false, message: "paymentId و orderId مطلوبان" },
         { status: 400 }
@@ -52,9 +54,33 @@ export async function POST(request) {
       );
     }
 
-    // إذا وُجدت دالة getPayment في piClient، نتحقق من تطابق المبلغ قبل الموافقة
+    if (
+      order.payment?.paymentId &&
+      order.payment.paymentId !== paymentId &&
+      order.payment.status === "approved"
+    ) {
+      console.log("HTTP Status: 409 - Conflicting paymentId for order:", orderId, order.payment.paymentId, paymentId);
+      return NextResponse.json(
+        { success: false, message: "يوجد معرف دفعة معتمد مسبقاً لهذا الطلب" },
+        { status: 409 }
+      );
+    }
+
     if (typeof piClient.getPayment === "function") {
       const paymentDetails = await piClient.getPayment(paymentId);
+
+      const remoteOrderId =
+        typeof paymentDetails?.metadata?.orderId === "string"
+          ? paymentDetails.metadata.orderId.trim()
+          : "";
+      if (remoteOrderId && remoteOrderId !== orderId) {
+        console.log("HTTP Status: 400 - Payment metadata orderId mismatch:", paymentId, remoteOrderId, orderId);
+        return NextResponse.json(
+          { success: false, message: "بيانات الدفعة لا تطابق رقم الطلب" },
+          { status: 400 }
+        );
+      }
+
       const expectedAmount = Number(order.payment?.amount ?? order.product?.price);
       const remoteAmount = Number(paymentDetails?.amount);
 
