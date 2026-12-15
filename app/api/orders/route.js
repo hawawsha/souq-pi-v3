@@ -1,4 +1,3 @@
-cat << 'EOF' > app/api/orders/route.js
 // app/api/orders/route.js
 export const dynamic = "force-dynamic";
 
@@ -342,4 +341,3 @@ export async function POST(request) {
     );
   }
 }
-EOF
