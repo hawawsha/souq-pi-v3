@@ -2,10 +2,14 @@
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import Product from "@/models/Product";
 import Notification from "@/models/Notification";
+
+const MAX_ID_LENGTH = 128;
+const MAX_USERNAME_LENGTH = 100;
 
 const ALLOWED_TRANSITIONS = {
   pending: ["approved", "cancelled", "completed"],
@@ -16,18 +20,50 @@ const ALLOWED_TRANSITIONS = {
   refunded: [],
 };
 
+function isValidAdminSecret(providedSecret, expectedSecret) {
+  if (typeof providedSecret !== "string" || typeof expectedSecret !== "string") {
+    return false;
+  }
+  if (!providedSecret || !expectedSecret) {
+    return false;
+  }
+  const a = Buffer.from(providedSecret, "utf8");
+  const b = Buffer.from(expectedSecret, "utf8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+function cleanId(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_ID_LENGTH) return "";
+  return trimmed;
+}
+
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
-    const buyerUid = typeof searchParams.get("buyerUid") === "string"
-      ? searchParams.get("buyerUid").trim()
-      : "";
+    const buyerUid = cleanId(searchParams.get("buyerUid"));
 
     if (!buyerUid) {
-      console.log("HTTP Status: 400 - Missing buyerUid query param");
+      console.log("HTTP Status: 400 - Missing or invalid buyerUid query param");
       return NextResponse.json(
         { success: false, message: "buyerUid مطلوب" },
         { status: 400 }
+      );
+    }
+
+    const adminSecret = request.headers.get("x-admin-secret");
+    const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+    const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
+
+    if (requesterUid && requesterUid !== buyerUid && !isAdmin) {
+      console.log("HTTP Status: 403 - Buyer UID mismatch on orders GET:", requesterUid, buyerUid);
+      return NextResponse.json(
+        { success: false, message: "غير مصرح لك بالاطلاع على هذه الطلبات" },
+        { status: 403 }
       );
     }
 
@@ -48,8 +84,8 @@ export async function GET(request) {
 
 export async function PATCH(request) {
   try {
-    const body = await request.json();
-    const orderId = typeof body?.orderId === "string" ? body.orderId.trim() : "";
+    const body = await request.json().catch(() => null);
+    const orderId = cleanId(body?.orderId);
     const status = typeof body?.status === "string" ? body.status.trim() : "";
 
     if (!orderId || !status) {
@@ -97,6 +133,14 @@ export async function PATCH(request) {
       );
     }
 
+    if (status === "cancelled" && order.payment?.status === "completed") {
+      console.log("HTTP Status: 400 - Cannot cancel paid order directly:", orderId);
+      return NextResponse.json(
+        { success: false, message: "لا يمكن إلغاء طلب مكتمل الدفع مباشرة؛ يرجى استخدام طلب الاسترجاع" },
+        { status: 400 }
+      );
+    }
+
     const previousStatus = order.status;
     order.status = status;
 
@@ -134,16 +178,16 @@ export async function PATCH(request) {
 
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const productId = typeof body?.productId === "string" ? body.productId.trim() : "";
-    const buyerUid = typeof body?.buyerUid === "string" ? body.buyerUid.trim() : "";
+    const body = await request.json().catch(() => null);
+    const productId = cleanId(body?.productId);
+    const buyerUid = cleanId(body?.buyerUid);
     const buyerUsername =
       typeof body?.buyerUsername === "string" && body.buyerUsername.trim()
-        ? body.buyerUsername.trim()
+        ? body.buyerUsername.trim().slice(0, MAX_USERNAME_LENGTH)
         : buyerUid;
 
     if (!productId || !buyerUid) {
-      console.log("HTTP Status: 400 - Missing productId or buyerUid");
+      console.log("HTTP Status: 400 - Missing or invalid productId or buyerUid");
       return NextResponse.json(
         { success: false, message: "productId و buyerUid مطلوبان" },
         { status: 400 }
@@ -179,7 +223,6 @@ export async function POST(request) {
       );
     }
 
-    // خصم قطعة واحدة من المخزون بشكل ذرّي إذا كان متوفراً
     const reservedProduct = await Product.findOneAndUpdate(
       {
         productId,
@@ -223,7 +266,6 @@ export async function POST(request) {
         status: "pending",
       });
     } catch (createErr) {
-      // إرجاع المخزون إذا فشل إنشاء الطلب
       try {
         await Product.findOneAndUpdate(
           { productId },
