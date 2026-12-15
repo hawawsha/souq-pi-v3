@@ -63,12 +63,8 @@ export default function MyOrdersPage() {
 
         const authHeaders = { "x-buyer-uid": uid };
         const [ordersRes, refundsRes] = await Promise.all([
-          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`, {
-            headers: authHeaders,
-          }),
-          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`, {
-            headers: authHeaders,
-          }),
+          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid } }),
+          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid } }),
         ]);
 
         const ordersData = await ordersRes.json();
