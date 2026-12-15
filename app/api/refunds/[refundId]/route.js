@@ -13,11 +13,12 @@ import piClient from "@/lib/pi/config";
 import { submitA2UPayment } from "@/lib/pi/wallet";
 
 const MAX_RETRIES = 2;
+const MAX_ID_LENGTH = 128;
 
 function isValidNonEmptyString(value) {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (!trimmed) return false;
+  if (!trimmed || trimmed.length > MAX_ID_LENGTH) return false;
   const lowered = trimmed.toLowerCase();
   return lowered !== "null" && lowered !== "undefined";
 }
@@ -53,10 +54,6 @@ async function notify(uid, title, message, data) {
   }
 }
 
-/**
- * ينفّذ عملية الاسترجاع الفعلية عبر Pi Blockchain (A2U) مع حماية ضد تكرار إنشاء دفعة جديدة
- * إذا كان هناك paymentId محفوظ مسبقاً لنفس طلب الاسترجاع.
- */
 async function executeRefundPayment(refund) {
   let paymentId = isValidNonEmptyString(refund.transactionId) ? refund.transactionId.trim() : "";
 
@@ -126,14 +123,14 @@ export async function PATCH(request, { params }) {
     }
 
     if (!refundId) {
-      console.log("HTTP Status: 400 - Missing refundId param");
+      console.log("HTTP Status: 400 - Missing or invalid refundId param");
       return NextResponse.json(
         { success: false, message: "refundId مطلوب" },
         { status: 400 }
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const action = typeof body?.action === "string" ? body.action.trim() : "";
     const rejectionReason =
       typeof body?.rejectionReason === "string" ? body.rejectionReason.trim().slice(0, 500) : "";
@@ -157,7 +154,6 @@ export async function PATCH(request, { params }) {
       );
     }
 
-    // ===== رفض الطلب =====
     if (action === "reject") {
       if (currentRefund.status === "completed") {
         return NextResponse.json(
@@ -223,7 +219,6 @@ export async function PATCH(request, { params }) {
       );
     }
 
-    // ===== موافقة أو إعادة محاولة: تنفيذ التحويل الفعلي =====
     if (currentRefund.status === "completed") {
       return NextResponse.json(
         { success: false, message: "تم استرجاع هذا الطلب مسبقاً" },
@@ -252,7 +247,7 @@ export async function PATCH(request, { params }) {
       );
     }
 
-    if ((currentRefund.retryCount || 0) > MAX_RETRIES) {
+    if ((currentRefund.retryCount || 0) >= MAX_RETRIES) {
       return NextResponse.json(
         { success: false, message: "تم تجاوز الحد الأقصى لعدد محاولات إعادة التنفيذ" },
         { status: 400 }
@@ -264,7 +259,7 @@ export async function PATCH(request, { params }) {
       {
         refundId,
         status: { $in: allowedStartStatuses },
-        retryCount: { $lte: MAX_RETRIES },
+        retryCount: { $lt: MAX_RETRIES },
       },
       {
         $set: {
