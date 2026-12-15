@@ -9,6 +9,8 @@ const STATUS_LABELS = {
   approved: "تمت الموافقة",
   completed: "مكتمل",
   cancelled: "ملغى",
+  refund_requested: "تم طلب الاسترجاع",
+  refunded: "مسترجع",
 };
 
 const STATUS_CLASS = {
@@ -16,6 +18,8 @@ const STATUS_CLASS = {
   approved: "is-neutral",
   completed: "is-success",
   cancelled: "is-error",
+  refund_requested: "is-neutral",
+  refunded: "is-neutral",
 };
 
 const REFUND_LABELS = {
@@ -49,12 +53,22 @@ export default function MyOrdersPage() {
         }
 
         const auth = await authenticateWithPi();
-        const uid = auth.user.uid;
+        const uid = auth?.user?.uid;
+        if (!uid) {
+          setAuthError("تعذّر التحقق من هوية المستخدم عبر Pi Network.");
+          setLoading(false);
+          return;
+        }
         setBuyerUid(uid);
 
+        const authHeaders = { "x-buyer-uid": uid };
         const [ordersRes, refundsRes] = await Promise.all([
-          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`),
-          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`),
+          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`, {
+            headers: authHeaders,
+          }),
+          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`, {
+            headers: authHeaders,
+          }),
         ]);
 
         const ordersData = await ordersRes.json();
@@ -86,21 +100,36 @@ export default function MyOrdersPage() {
   }, []);
 
   async function submitRefund(order) {
+    if (!buyerUid) {
+      alert("تعذّر التحقق من هوية المشتري. أعد تحميل الصفحة داخل Pi Browser.");
+      return;
+    }
+
     setSubmittingOrderId(order.orderId);
     try {
       const res = await fetch("/api/refunds", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-buyer-uid": buyerUid,
+        },
         body: JSON.stringify({
           orderId: order.orderId,
           buyerUid,
-          reason: reasonDraft,
+          reason: reasonDraft.trim(),
         }),
       });
       const data = await res.json();
 
       if (res.ok && data.success) {
         setRefundsByOrder((prev) => ({ ...prev, [order.orderId]: data.data }));
+        setOrders((prev) =>
+          prev.map((item) =>
+            item.orderId === order.orderId
+              ? { ...item, status: "refund_requested" }
+              : item
+          )
+        );
         setOpenReasonFor(null);
         setReasonDraft("");
       } else {
@@ -130,18 +159,24 @@ export default function MyOrdersPage() {
         <p className="sq-empty">لا توجد لديك أي طلبات بعد.</p>
       )}
 
-      {!loading && orders.length > 0 && (
+      {!loading && !authError && orders.length > 0 && (
         <div className="sq-grid">
           {orders.map((order) => {
             const refund = refundsByOrder[order.orderId];
             const canRequestRefund =
-              order.status === "completed" && (!refund || refund.status === "rejected");
+              order.status === "completed" &&
+              (!refund || refund.status === "rejected");
 
             return (
               <div className="sq-order-card" key={order.orderId}>
                 <div className="sq-order-row">
                   <h3 className="sq-order-name">{order.product.name}</h3>
-                  <span className={"sq-message sq-order-status " + (STATUS_CLASS[order.status] || "is-neutral")}>
+                  <span
+                    className={
+                      "sq-message sq-order-status " +
+                      (STATUS_CLASS[order.status] || "is-neutral")
+                    }
+                  >
                     {STATUS_LABELS[order.status] || order.status}
                   </span>
                 </div>
@@ -184,7 +219,9 @@ export default function MyOrdersPage() {
                         onClick={() => submitRefund(order)}
                         disabled={submittingOrderId === order.orderId}
                       >
-                        {submittingOrderId === order.orderId ? "جاري الإرسال..." : "تأكيد الطلب"}
+                        {submittingOrderId === order.orderId
+                          ? "جاري الإرسال..."
+                          : "تأكيد الطلب"}
                       </button>
                       <button
                         className="sq-refund-btn sq-refund-cancel"
