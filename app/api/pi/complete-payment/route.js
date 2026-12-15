@@ -6,18 +6,24 @@ import dbConnect from "@/lib/dbConnect";
 import Order from "@/models/Order";
 import piClient from "@/lib/pi/config";
 
+const MAX_ID_LENGTH = 128;
+
 function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.trim().length <= MAX_ID_LENGTH
+  );
 }
 
 export async function POST(request) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const paymentId = isNonEmptyString(body?.paymentId) ? body.paymentId.trim() : "";
     const txid = isNonEmptyString(body?.txid) ? body.txid.trim() : "";
 
     if (!paymentId || !txid) {
-      console.log("HTTP Status: 400 - Missing paymentId or txid");
+      console.log("HTTP Status: 400 - Missing or invalid paymentId or txid");
       return NextResponse.json(
         { success: false, message: "paymentId و txid مطلوبان" },
         { status: 400 }
@@ -27,6 +33,19 @@ export async function POST(request) {
     await dbConnect();
 
     const order = await Order.findOne({ "payment.paymentId": paymentId });
+
+    if (
+      order &&
+      order.payment?.status === "completed" &&
+      order.payment?.txid &&
+      order.payment.txid !== txid
+    ) {
+      console.log("HTTP Status: 409 - Conflicting txid for already completed order:", paymentId, txid);
+      return NextResponse.json(
+        { success: false, message: "هذا الطلب مكتمل مسبقاً بمعرف معاملة مختلف" },
+        { status: 409 }
+      );
+    }
 
     // التأكد من عدم استخدام نفس txid لطلب آخر مسجل
     const duplicateTxOrder = await Order.findOne({
