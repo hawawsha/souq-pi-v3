@@ -48,17 +48,31 @@ export async function POST(request) {
   try {
     const body = await request.json().catch(() => null);
     const orderId = cleanId(body?.orderId);
-    const buyerUid = cleanId(body?.buyerUid);
+    const bodyBuyerUid = cleanId(body?.buyerUid);
+    const headerBuyerUid = cleanId(request.headers.get("x-buyer-uid"));
+    const adminSecret = request.headers.get("x-admin-secret");
+    const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
     const cleanReason =
       typeof body?.reason === "string" ? body.reason.trim().slice(0, MAX_REASON_LENGTH) : "";
 
-    if (!orderId || !buyerUid) {
+    if (!orderId || !bodyBuyerUid) {
       console.log("HTTP Status: 400 - Missing or invalid orderId or buyerUid");
       return NextResponse.json(
         { success: false, message: "orderId و buyerUid مطلوبان" },
         { status: 400 }
       );
     }
+
+    if (!isAdmin && (!headerBuyerUid || headerBuyerUid !== bodyBuyerUid)) {
+      console.log("HTTP Status: 403 - Buyer UID mismatch or missing header on refund POST:", headerBuyerUid, bodyBuyerUid);
+      await writeLog("Refund Request Denied - Header UID Mismatch", "warning", null, orderId, headerBuyerUid || bodyBuyerUid, {});
+      return NextResponse.json(
+        { success: false, message: "هوية المشتري غير متطابقة أو مفقودة" },
+        { status: 403 }
+      );
+    }
+
+    const buyerUid = headerBuyerUid || bodyBuyerUid;
 
     await dbConnect();
 
@@ -125,6 +139,7 @@ export async function POST(request) {
       orderId,
       status: { $in: ["pending", "approved", "processing", "completed"] },
     });
+
     if (existing) {
       await Order.findOneAndUpdate(
         { orderId, status: "refund_requested" },
@@ -209,7 +224,7 @@ export async function GET(request) {
 
     if (buyerUid) {
       const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
-      if (requesterUid && requesterUid !== buyerUid && !isAdmin) {
+      if (!isAdmin && (!requesterUid || requesterUid !== buyerUid)) {
         return NextResponse.json(
           { success: false, message: "غير مصرح لك بالاطلاع على طلبات الاسترجاع هذه" },
           { status: 403 }
