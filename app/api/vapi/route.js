@@ -1,27 +1,73 @@
-export default async function handler(req, res) {
+import { NextResponse } from 'next/server';
+import { MongoClient } from 'mongodb';
+
+let cachedClient = null;
+let cachedDb = null;
+
+async function getDb() {
+  if (cachedDb) return cachedDb;
+
+  const uri = process.env.MONGODB_URI;
+  const dbName = process.env.MONGODB_DB_NAME || 'souq_pi';
+
+  if (!uri) throw new Error('Missing MONGODB_URI');
+
+  if (!cachedClient) {
+    cachedClient = new MongoClient(uri);
+    await cachedClient.connect();
+  }
+
+  cachedDb = cachedClient.db(dbName);
+  return cachedDb;
+}
+
+export async function POST(req) {
   const secret = process.env.VAPI_SECRET;
-  if (!secret || req.headers['x-vapi-secret'] !== secret) return res.status(401).end();
+  const providedSecret = req.headers.get('x-vapi-secret');
 
-  const calls = req.body?.message?.toolCallList || [];
-  let result;
+  if (!secret || providedSecret !== secret) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
 
+  let body;
   try {
-    const r = await fetch(
-      `https://api.airtable.com/v0/${process.env.AIRTABLE_BASE_ID}/Products?pageSize=100`,
-      { headers: { Authorization: `Bearer ${process.env.AIRTABLE_TOKEN}` } }
-    );
-    if (!r.ok) throw new Error(`Airtable ${r.status}`);
-    const { records } = await r.json();
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
+  }
 
-    result = JSON.stringify(records.map(({ fields: f }) => ({
-      name: f.Name, price: f.Price, stock: f.Stock
-    })));
-  } catch (e) {
-    console.error(e);
+  const calls = body?.message?.toolCallList || [];
+
+  let result;
+  try {
+    const db = await getDb();
+    const collectionName = process.env.MONGODB_PRODUCTS_COLLECTION || 'products';
+
+    const products = await db
+      .collection(collectionName)
+      .find({}, { projection: { name: 1, price: 1, stock: 1, _id: 0 } })
+      .limit(100)
+      .toArray();
+
+    result = JSON.stringify(
+      products.map((p) => ({
+        name: p.name ?? p.Name ?? '',
+        price: p.price ?? p.Price ?? 0,
+        stock: p.stock ?? p.Stock ?? 0,
+      }))
+    );
+  } catch (err) {
+    console.error('Vapi MongoDB error:', err);
     result = 'تعذر جلب المنتجات';
   }
 
-  res.status(200).json({
-    results: calls.map(c => ({ toolCallId: c.id, result }))
-  });
+  return NextResponse.json(
+    {
+      results: calls.map((c) => ({
+        toolCallId: c.id,
+        result,
+      })),
+    },
+    { status: 200 }
+  );
 }
