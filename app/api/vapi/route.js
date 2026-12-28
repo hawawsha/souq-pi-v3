@@ -1,73 +1,72 @@
-import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 
-let cachedClient = null;
-let cachedDb = null;
+let clientPromise;
 
-async function getDb() {
-  if (cachedDb) return cachedDb;
-
-  const uri = process.env.MONGODB_URI;
-  const dbName = process.env.MONGODB_DB_NAME || 'souq_pi';
-
-  if (!uri) throw new Error('Missing MONGODB_URI');
-
-  if (!cachedClient) {
-    cachedClient = new MongoClient(uri);
-    await cachedClient.connect();
+function getClient() {
+  if (!process.env.MONGODB_URI) {
+    throw new Error('MONGODB_URI is missing');
   }
-
-  cachedDb = cachedClient.db(dbName);
-  return cachedDb;
+  if (!clientPromise) {
+    clientPromise = new MongoClient(process.env.MONGODB_URI, {
+      serverSelectionTimeoutMS: 5000,
+    })
+      .connect()
+      .catch((e) => {
+        clientPromise = null;
+        throw e;
+      });
+  }
+  return clientPromise;
 }
 
-export async function POST(req) {
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
   const secret = process.env.VAPI_SECRET;
-  const providedSecret = req.headers.get('x-vapi-secret');
-
-  if (!secret || providedSecret !== secret) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!secret || req.headers['x-vapi-secret'] !== secret) {
+    return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  let body;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
-  }
+  const calls = req.body?.message?.toolCallList || [];
 
-  const calls = body?.message?.toolCallList || [];
-
-  let result;
   try {
-    const db = await getDb();
-    const collectionName = process.env.MONGODB_PRODUCTS_COLLECTION || 'products';
+    const client = await getClient();
+    const dbName = process.env.MONGODB_DB;
+    const db = dbName ? client.db(dbName) : client.db();
 
     const products = await db
-      .collection(collectionName)
-      .find({}, { projection: { name: 1, price: 1, stock: 1, _id: 0 } })
+      .collection('products')
+      .find({}, { projection: { _id: 0, name: 1, price: 1, stock: 1, category: 1 } })
       .limit(100)
       .toArray();
 
-    result = JSON.stringify(
-      products.map((p) => ({
-        name: p.name ?? p.Name ?? '',
-        price: p.price ?? p.Price ?? 0,
-        stock: p.stock ?? p.Stock ?? 0,
-      }))
-    );
-  } catch (err) {
-    console.error('Vapi MongoDB error:', err);
-    result = 'تعذر جلب المنتجات';
-  }
+    const categories = [
+      ...new Set(products.map((p) => p.category).filter(Boolean)),
+    ];
 
-  return NextResponse.json(
-    {
+    const results = calls.map((c) => {
+      const toolName = (c.function?.name || c.name || '').toLowerCase();
+      const payload =
+        toolName.includes('categor') || toolName.includes('قسم')
+          ? { ok: true, categories }
+          : { ok: true, categories, products };
+
+      return {
+        toolCallId: c.id,
+        result: JSON.stringify(payload),
+      };
+    });
+
+    return res.status(200).json({ results });
+  } catch (e) {
+    console.error('Vapi tool error:', e);
+    return res.status(200).json({
       results: calls.map((c) => ({
         toolCallId: c.id,
-        result,
+        result: JSON.stringify({ ok: false, error: 'تعذر جلب بيانات المتجر حالياً' }),
       })),
-    },
-    { status: 200 }
-  );
+    });
+  }
 }
