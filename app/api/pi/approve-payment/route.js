@@ -66,36 +66,19 @@ export async function POST(request) {
       );
     }
 
-    if (typeof piClient.getPayment === "function") {
-      const paymentDetails = await piClient.getPayment(paymentId);
-
-      const remoteOrderId =
-        typeof paymentDetails?.metadata?.orderId === "string"
-          ? paymentDetails.metadata.orderId.trim()
-          : "";
-      if (remoteOrderId && remoteOrderId !== orderId) {
-        console.log("HTTP Status: 400 - Payment metadata orderId mismatch:", paymentId, remoteOrderId, orderId);
-        return NextResponse.json(
-          { success: false, message: "بيانات الدفعة لا تطابق رقم الطلب" },
-          { status: 400 }
-        );
-      }
-
-      const expectedAmount = Number(order.payment?.amount ?? order.product?.price);
-      const remoteAmount = Number(paymentDetails?.amount);
-
-      if (
-        Number.isFinite(expectedAmount) &&
-        expectedAmount > 0 &&
-        Number.isFinite(remoteAmount) &&
-        Math.abs(remoteAmount - expectedAmount) > 1e-6
-      ) {
-        console.log("HTTP Status: 400 - Payment amount mismatch:", orderId, remoteAmount, expectedAmount);
-        return NextResponse.json(
-          { success: false, message: "قيمة الدفعة لا تتطابق مع مبلغ الطلب" },
-          { status: 400 }
-        );
-      }
+    // الدفعة لازم تخص هذا الطلب، بنفس المبلغ، ومن نفس المشتري
+    const payment = await piClient.getPayment(paymentId);
+    const expectedAmount = Number(order.payment?.amount);
+    if (
+      payment?.metadata?.orderId !== orderId ||
+      !(Math.abs(Number(payment?.amount) - expectedAmount) <= 1e-6) ||
+      payment?.user_uid !== order.buyer?.uid
+    ) {
+      console.log("HTTP Status: 400 - Payment does not match order:", paymentId, orderId);
+      return NextResponse.json(
+        { success: false, message: "بيانات الدفعة لا تطابق الطلب" },
+        { status: 400 }
+      );
     }
 
     const approvedPayment = await piClient.approvePayment(paymentId);

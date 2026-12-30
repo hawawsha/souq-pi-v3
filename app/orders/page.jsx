@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePiPurchase } from "@/lib/usePiPurchase";
+import { usePiPurchase, piAuthHeader } from "@/lib/usePiPurchase";
 
 const STATUS_LABELS = {
   pending: "قيد الانتظار",
@@ -63,8 +63,8 @@ export default function MyOrdersPage() {
 
         const authHeaders = { "x-buyer-uid": uid };
         const [ordersRes, refundsRes] = await Promise.all([
-          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid } }),
-          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid } }),
+          fetch(`/api/orders?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid, ...piAuthHeader() } }),
+          fetch(`/api/refunds?buyerUid=${encodeURIComponent(uid)}`, { headers: { "x-buyer-uid": uid, ...piAuthHeader() } }),
         ]);
 
         const ordersData = await ordersRes.json();
@@ -108,6 +108,7 @@ export default function MyOrdersPage() {
         headers: {
           "Content-Type": "application/json",
           "x-buyer-uid": buyerUid,
+          ...piAuthHeader(),
         },
         body: JSON.stringify({
           orderId: order.orderId,

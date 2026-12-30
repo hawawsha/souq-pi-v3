@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import dbConnect from "@/lib/dbConnect";
+import { getPiUser } from "@/lib/pi/verify";
 import Order from "@/models/Order";
 import Refund from "@/models/Refund";
 import Notification from "@/models/Notification";
@@ -49,7 +50,7 @@ export async function POST(request) {
     const body = await request.json().catch(() => null);
     const orderId = cleanId(body?.orderId);
     const bodyBuyerUid = cleanId(body?.buyerUid);
-    const headerBuyerUid = cleanId(request.headers.get("x-buyer-uid"));
+    const headerBuyerUid = cleanId((await getPiUser(request))?.uid);
     const adminSecret = request.headers.get("x-admin-secret");
     const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
     const cleanReason =
@@ -223,7 +224,7 @@ export async function GET(request) {
     await dbConnect();
 
     if (buyerUid) {
-      const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+      const requesterUid = cleanId((await getPiUser(request))?.uid);
       if (!isAdmin && (!requesterUid || requesterUid !== buyerUid)) {
         return NextResponse.json(
           { success: false, message: "غير مصرح لك بالاطلاع على طلبات الاسترجاع هذه" },

@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import dbConnect from "@/lib/dbConnect";
+import { getPiUser } from "@/lib/pi/verify";
 import Order from "@/models/Order";
 import Product from "@/models/Product";
 import Notification from "@/models/Notification";
@@ -56,7 +57,7 @@ export async function GET(request) {
     }
 
     const adminSecret = request.headers.get("x-admin-secret");
-    const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+    const requesterUid = cleanId((await getPiUser(request))?.uid);
     const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
     if (!isAdmin && (!requesterUid || requesterUid !== buyerUid)) {
@@ -106,7 +107,7 @@ export async function PATCH(request) {
     }
 
     const adminSecret = request.headers.get("x-admin-secret");
-    const requesterUid = cleanId(request.headers.get("x-buyer-uid"));
+    const requesterUid = cleanId((await getPiUser(request))?.uid);
     const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
     await dbConnect();
@@ -202,7 +203,7 @@ export async function POST(request) {
     const body = await request.json().catch(() => null);
     const productId = cleanId(body?.productId);
     const bodyBuyerUid = cleanId(body?.buyerUid);
-    const headerBuyerUid = cleanId(request.headers.get("x-buyer-uid"));
+    const headerBuyerUid = cleanId((await getPiUser(request))?.uid);
     const adminSecret = request.headers.get("x-admin-secret");
     const isAdmin = isValidAdminSecret(adminSecret, process.env.ADMIN_SECRET);
 
